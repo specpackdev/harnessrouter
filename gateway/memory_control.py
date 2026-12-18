@@ -8,8 +8,9 @@ object that answers as the caller's API key does on the REST route of the same w
 this module binds it to its memory plane, and a test binds it to a stand-in. The tools can do no more than
 the routes they stand on: what the key may not reach is refused by the seam, in the chapter's own codes.
 
-This PR is the reads. Writes (create, update, delete, grant, revoke, attach) come in the second, and the
-tools are registered on the shared `/v1/mcp` endpoint once that interface is in (xianshujun's #906 draft).
+This module is the memory control plane: the reads, and the writes that make, change and remove a memory.
+The writes that touch records and grants follow, and the tools are registered on the shared `/v1/mcp`
+endpoint once that interface is in (xianshujun's #906 draft).
 """
 from __future__ import annotations
 
@@ -53,6 +54,12 @@ class Seam(Protocol):
         """`GET /v1/memories/{mid}/grants`: who holds what on the memory."""
     async def harness_memories(self, hid: str) -> dict:
         """`GET /v1/harnesses/{hid}/memories`: what a harness's agent may reach, and its two settings."""
+    async def create(self, body: dict) -> dict:
+        """`POST /v1/memories`: the memory made, as the route answers it."""
+    async def update(self, mid: str, patch: dict) -> dict:
+        """`PUT /v1/memories/{mid}`: the memory after the change, as the route answers it."""
+    async def delete(self, mid: str) -> dict:
+        """`DELETE /v1/memories/{mid}`: the id, and every memory that went with it."""
 
 
 TEXT_CAP = 30_000          # the most text one tool result carries back to the model
@@ -60,6 +67,13 @@ TEXT_CAP = 30_000          # the most text one tool result carries back to the m
 _MID = {"type": "string", "description": "A memory id, as memory_list answers it."}
 _HID = {"type": "string", "description": "A harness id, as the console shows it."}
 _READ = {"readOnlyHint": True, "destructiveHint": False}
+# What a tool does in the MCP annotations' terms, where it is not a read: a write changes the memory
+# it names, and a delete takes it and everything below it away.
+_HINTS = {
+    "memory_create": {"readOnlyHint": False, "destructiveHint": False},
+    "memory_update": {"readOnlyHint": False, "destructiveHint": False},
+    "memory_delete": {"readOnlyHint": False, "destructiveHint": True},
+}
 
 _TOOLS = [
     {"name": "memory_list",
@@ -98,13 +112,37 @@ _TOOLS = [
                      "and whether each finished task is kept."),
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["harness"],
                      "properties": {"harness": _HID}}},
+    {"name": "memory_create",
+     "description": ("Make a memory: a place for records, at the top level or under `parent_id`. `provider` picks "
+                     "the engine; without it a child inherits its parent's and a top-level one gets the default."),
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["name"], "properties": {
+         "name": {"type": "string", "description": "What the memory is called."},
+         "description": {"type": "string", "description": "What it is for, in one line."},
+         "parent_id": {"type": "string", "description": "Make it a child of this memory."},
+         "provider": {"type": "string", "description": "The engine to keep it in, as memory_providers lists them."},
+         "restricted": {"type": "boolean",
+                        "description": "Only the principals it is granted to may reach it (default false)."}}}},
+    {"name": "memory_update",
+     "description": ("Change a memory: its name or description, where it sits in the tree (`parent_id`), or "
+                     "whether it is restricted. Moving or restricting it needs `delete` on it."),
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["id"], "properties": {
+         "id": _MID,
+         "name": {"type": "string", "description": "The new name."},
+         "description": {"type": "string", "description": "The new description."},
+         "parent_id": {"type": "string", "description": "The memory to move it under."},
+         "restricted": {"type": "boolean", "description": "Whether only granted principals reach it."}}}},
+    {"name": "memory_delete",
+     "description": ("Delete a memory and every memory below it, here and at its engine. The answer lists "
+                     "what went. This cannot be undone."),
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["id"],
+                     "properties": {"id": _MID}}},
 ]
 
 
 def tools() -> list[dict]:
-    """The MCP tools this module lists: every one a read, annotated as one."""
+    """The MCP tools this module lists, each annotated with what it does: reading or changing."""
     return [{"name": t["name"], "description": t["description"], "inputSchema": t["inputSchema"],
-             "annotations": dict(_READ)} for t in _TOOLS]
+             "annotations": dict(_HINTS.get(t["name"], _READ))} for t in _TOOLS]
 
 
 def _text(obj) -> str:
@@ -167,6 +205,29 @@ async def run(seam: Seam, name: str, arguments) -> tuple[str, bool]:
             return _text(await seam.grants(_id(args, "id"))), False
         if name == "harness_memories_list":
             return _text(await seam.harness_memories(_id(args, "harness"))), False
+        if name == "memory_create":
+            body = {"name": _id(args, "name")}
+            for k in ("description", "parent_id", "provider"):
+                if args.get(k) is not None:
+                    body[k] = _id(args, k)
+            flag = _flag(args, "restricted")
+            if flag is not None:
+                body["restricted"] = flag
+            return _text(await seam.create(body)), False
+        if name == "memory_update":
+            mid = _id(args, "id")
+            patch = {}
+            for k in ("name", "description", "parent_id"):
+                if args.get(k) is not None:
+                    patch[k] = _id(args, k)
+            flag = _flag(args, "restricted")
+            if flag is not None:
+                patch["restricted"] = flag
+            if not patch:
+                raise BadArgument("id", "alone changes nothing: give name, description, parent_id or restricted.")
+            return _text(await seam.update(mid, patch)), False
+        if name == "memory_delete":
+            return _text(await seam.delete(_id(args, "id"))), False
         return f"No tool named {name!r} on this server.", True
     except Refused as e:
         # not found and not permitted read the same to a caller, as they do on the agent's tools

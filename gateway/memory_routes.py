@@ -357,6 +357,15 @@ async def get_cover(mid: str, request: Request):
 
 
 # ── the tree ──────────────────────────────────────────────────────────────────────────────────
+async def create_out(org: str, member: str, ws: str, pr: list[str], body: dict) -> dict:
+    """`POST /v1/memories`: the memory made, as the route answers it. The route checks the body's types
+    first; this is the call and the answer, so a control-plane tool stands on exactly the same work."""
+    m = await mp.create(org, member, ws, pr, name=body.get("name"), description=body.get("description"),
+                        parent_id=body.get("parent_id"), restricted=bool(body.get("restricted")),
+                        provider=body.get("provider"))
+    return await mp.out(org, m, pr)
+
+
 @router.post("/v1/memories")
 @guarded
 async def create_memory(request: Request) -> dict:
@@ -366,10 +375,7 @@ async def create_memory(request: Request) -> dict:
         raise _uhp_error(422, "memory_invalid", "`restricted` is a boolean.", "restricted")
     if "parent_id" in b and b["parent_id"] is not None and not isinstance(b["parent_id"], str):
         raise _uhp_error(422, "memory_invalid", "`parent_id` is a string or null.", "parent_id")
-    m = await mp.create(org, member, ws, pr, name=b.get("name"), description=b.get("description"),
-                        parent_id=b.get("parent_id"), restricted=bool(b.get("restricted")),
-                        provider=b.get("provider"))
-    return await mp.out(org, m, pr)
+    return await create_out(org, member, ws, pr, b)
 
 
 @router.get("/v1/memories")
@@ -393,6 +399,12 @@ async def get_memory(mid: str, request: Request) -> dict:
     return await memory_out(org, getattr(request.state, "hr_caller", {}) or {}, pr, mid)
 
 
+async def update_out(org: str, mid: str, pr: list[str], body: dict) -> dict:
+    """`PUT /v1/memories/{mid}`: the memory after the change, as the route answers it."""
+    m = await mp.update(org, mid, pr, body)
+    return await mp.out(org, m, pr)
+
+
 @router.put("/v1/memories/{mid}")
 @guarded
 async def put_memory(mid: str, request: Request) -> dict:
@@ -402,15 +414,19 @@ async def put_memory(mid: str, request: Request) -> dict:
         raise _uhp_error(422, "memory_invalid", "`restricted` is a boolean.", "restricted")
     if "parent_id" in b and b["parent_id"] is not None and not isinstance(b["parent_id"], str):
         raise _uhp_error(422, "memory_invalid", "`parent_id` is a string or null.", "parent_id")
-    m = await mp.update(org, mid, pr, b)
-    return await mp.out(org, m, pr)
+    return await update_out(org, mid, pr, b)
+
+
+async def delete_out(org: str, mid: str, pr: list[str]) -> dict:
+    """`DELETE /v1/memories/{mid}`: the id, and every memory that went with it."""
+    return {"id": mid, "object": "memory", "deleted": True, "memories": await mp.delete(org, mid, pr)}
 
 
 @router.delete("/v1/memories/{mid}")
 @guarded
 async def delete_memory(mid: str, request: Request) -> dict:
     org, _, _, pr = await _who(request)
-    return {"id": mid, "object": "memory", "deleted": True, "memories": await mp.delete(org, mid, pr)}
+    return await delete_out(org, mid, pr)
 
 
 # ── grants ────────────────────────────────────────────────────────────────────────────────────

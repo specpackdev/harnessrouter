@@ -52,29 +52,51 @@ class Fake:
     async def harness_memories(self, hid):
         return await self._answer("harness_memories", hid)
 
+    async def create(self, body):
+        return await self._answer("create", body)
+
+    async def update(self, mid, patch):
+        return await self._answer("update", mid, patch)
+
+    async def delete(self, mid):
+        return await self._answer("delete", mid)
+
 
 def call(fake, name, args):
     return asyncio.run(mc.run(fake, name, args))
 
 
-def test_every_tool_is_a_read_and_is_annotated_as_one():
-    listed = mc.tools()
-    names = [t["name"] for t in listed]
-    assert len(names) == len(set(names)) and listed
-    for t in listed:
-        assert t["annotations"] == {"readOnlyHint": True, "destructiveHint": False}
+def test_each_tool_is_annotated_with_what_it_does():
+    by = {t["name"]: t["annotations"] for t in mc.tools()}
+    assert by["memory_list"] == {"readOnlyHint": True, "destructiveHint": False}
+    assert by["memory_create"] == {"readOnlyHint": False, "destructiveHint": False}
+    assert by["memory_update"] == {"readOnlyHint": False, "destructiveHint": False}
+    assert by["memory_delete"] == {"readOnlyHint": False, "destructiveHint": True}
+    for t in mc.tools():
         assert t["inputSchema"]["type"] == "object" and t["inputSchema"].get("additionalProperties") is False
         assert t["description"]
 
 
+def _args_for(t):
+    props = t["inputSchema"].get("properties", {})
+    args = {}
+    if "id" in props:
+        args["id"] = "m1"
+    if "harness" in props:
+        args["harness"] = "h1"
+    if "name" in props:
+        args["name"] = "N"
+    if t["name"] == "memory_update":
+        args["description"] = "d"
+    return args
+
+
 def test_an_unknown_tool_is_refused_and_every_listed_one_is_served():
     fake = Fake()
-    text, err = call(fake, "memory_delete", {"id": "m1"})
+    text, err = call(fake, "memory_forget", {"id": "m1"})
     assert err and "No tool named" in text and fake.asked == []
     for t in mc.tools():
-        args = {"id": "m1"} if "id" in t["inputSchema"].get("properties", {}) else (
-            {"harness": "h1"} if "harness" in t["inputSchema"].get("properties", {}) else {})
-        _, err = call(fake, t["name"], args)
+        _, err = call(fake, t["name"], _args_for(t))
         assert not err, t["name"]
 
 
@@ -147,6 +169,34 @@ def test_arguments_that_are_not_an_object_are_refused():
     assert call(fake, "memory_get", [1, 2])[1]
     assert call(fake, "memory_get", "not json")[1]
     assert call(fake, "memory_get", "{\"id\": \"m1\"}") == (json.dumps({"object": "memory"}, indent=1), False)
+
+
+def test_the_write_tools_ask_their_routes_with_validated_arguments():
+    fake = Fake()
+    text, err = call(fake, "memory_create", {"name": " lab ", "description": "notes", "parent_id": "p1",
+                                             "restricted": True})
+    assert not err and fake.asked[-1] == ("create", {"name": "lab", "description": "notes", "parent_id": "p1",
+                                                    "restricted": True})
+    text, err = call(fake, "memory_update", {"id": " m1 ", "name": "Lab", "restricted": False})
+    assert not err and fake.asked[-1] == ("update", "m1", {"name": "Lab", "restricted": False})
+    text, err = call(fake, "memory_delete", {"id": "m1"})
+    assert not err and fake.asked[-1] == ("delete", "m1")
+
+
+def test_a_write_that_names_nothing_to_change_is_refused_before_the_seam():
+    fake = Fake()
+    for name, args in (("memory_create", {}), ("memory_create", {"name": "  "}),
+                       ("memory_update", {"id": "m1"}), ("memory_update", {"id": "m1", "restricted": "yes"}),
+                       ("memory_delete", {})):
+        text, err = call(fake, name, args)
+        assert err and "do not make a call" in text, (name, args)
+    assert fake.asked == []
+
+
+def test_a_write_the_key_cannot_make_is_refused_like_a_read():
+    fake = Fake(refuse={"delete": ("memory_forbidden", "Not yours.")})
+    text, err = call(fake, "memory_delete", {"id": "m1"})
+    assert err and text == "There is no such memory within your reach."
 
 
 def test_the_module_imports_nothing_of_the_gateway():

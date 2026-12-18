@@ -145,3 +145,37 @@ def test_a_key_held_to_a_workspace_cannot_name_another(client, world, monkeypatc
 def test_a_local_is_built_only_from_a_request():
     with pytest.raises(TypeError):
         memory_control_local.Local(ORG, {}, "research")
+
+
+def test_each_write_tool_answers_exactly_what_its_route_answers(client, world):
+    seam = _seam(RES)
+    text, err = _tool(seam, "memory_create", {"name": "Tool notes", "description": "made by the tool",
+                                             "provider": "fixture"})
+    assert not err, text
+    made_tool = json.loads(text)
+    r = client.post("/v1/memories", headers=RES, json={"name": "Route notes", "description": "made by the tool",
+                                                      "provider": "fixture"})
+    assert r.status_code == 200, r.text
+    made_route = r.json()
+    assert set(made_tool) == set(made_route) and made_tool["object"] == made_route["object"]
+    text, err = _tool(seam, "memory_update", {"id": made_tool["id"], "name": "Tool renamed"})
+    assert not err and json.loads(text)["name"] == "Tool renamed", text
+    r = client.put(f"/v1/memories/{made_route['id']}", headers=RES, json={"name": "Route renamed"})
+    assert r.status_code == 200 and r.json()["name"] == "Route renamed", r.text
+    assert client.get(f"/v1/memories/{made_tool['id']}", headers=RES).json()["name"] == "Tool renamed"
+    text, err = _tool(seam, "memory_delete", {"id": made_tool["id"]})
+    assert not err and json.loads(text)["deleted"] is True, text
+    r = client.delete(f"/v1/memories/{made_route['id']}", headers=RES)
+    assert r.status_code == 200 and set(json.loads(text)) == set(r.json()), (text, r.text)
+    assert client.get(f"/v1/memories/{made_tool['id']}", headers=RES).status_code == 404
+
+
+def test_a_write_the_key_cannot_make_is_refused_through_both(client, world):
+    other = world["Runbook"]                     # made in ops, the key acts in research
+    seam = _seam(RES)
+    r = client.delete(f"/v1/memories/{other}", headers=RES)
+    text, err = _tool(seam, "memory_delete", {"id": other})
+    assert r.status_code in (403, 404), r.text
+    assert r.json()["error"]["code"] in ("memory_not_found", "memory_forbidden")
+    assert err and text == "There is no such memory within your reach.", text
+    assert client.get(f"/v1/memories/{other}", headers=OPS).status_code == 200   # it is still there

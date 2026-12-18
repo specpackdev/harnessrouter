@@ -25,6 +25,7 @@ class Local:
     """
 
     org: str
+    member: str
     caller: dict
     workspace: str
     _pr: list[str]
@@ -36,9 +37,10 @@ class Local:
     @classmethod
     async def from_request(cls, request, harness_memories=None):
         """The seam for one call: what _who says this key is, where it may act, and what it may reach."""
-        org, _, workspace, principals = await routes._who(request)
+        org, member, workspace, principals = await routes._who(request)
         self = cls.__new__(cls)
-        self.org, self.caller, self.workspace = org, request.state.hr_caller, workspace or "default"
+        self.org, self.member, self.caller = org, member, request.state.hr_caller
+        self.workspace = workspace or "default"
         self._pr = principals
         self._harness_memories = harness_memories
         return self
@@ -73,3 +75,12 @@ class Local:
         if self._harness_memories is None:
             raise mc.Refused("memory_unsupported", "This gateway does not serve harness memories.")
         return await self._answering(self._harness_memories, hid)
+
+    async def create(self, body: dict) -> dict:
+        return await self._answering(routes.create_out, self.org, self.member, self.workspace, self._pr, body)
+
+    async def update(self, mid: str, patch: dict) -> dict:
+        return await self._answering(routes.update_out, self.org, mid, self._pr, patch)
+
+    async def delete(self, mid: str) -> dict:
+        return await self._answering(routes.delete_out, self.org, mid, self._pr)
